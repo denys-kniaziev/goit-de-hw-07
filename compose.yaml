@@ -1,0 +1,107 @@
+name: goit-de-hw-07
+
+x-airflow-common: &airflow-common
+  image: apache/airflow:2.11.2-python3.11
+  environment: &airflow-environment
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+    AIRFLOW__CORE__PARALLELISM: "4"
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:local_airflow@postgres/airflow
+    AIRFLOW__WEBSERVER__SECRET_KEY: local-hw07-webserver-key
+    AIRFLOW__WEBSERVER__WORKERS: "1"
+    AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session
+    AIRFLOW__SCHEDULER__SCHEDULER_HEARTBEAT_SEC: "1"
+    AIRFLOW__SCHEDULER__DAG_DIR_LIST_INTERVAL: "5"
+    AIRFLOW__SCHEDULER__MIN_FILE_PROCESS_INTERVAL: "5"
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    AIRFLOW_CONN_MYSQL_HW07: '{"conn_type":"mysql","host":"mysql","login":"airflow","password":"local_mysql","schema":"hw07_denys_kniaziev","port":3306}'
+  volumes:
+    - ./dags:/opt/airflow/dags:ro
+    - ./tests:/opt/airflow/tests:ro
+    - airflow_logs:/opt/airflow/logs
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: local_airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  mysql:
+    image: mysql:8.4
+    command: --default-time-zone=+00:00
+    environment:
+      MYSQL_ROOT_PASSWORD: local_root
+      MYSQL_DATABASE: hw07_denys_kniaziev
+      MYSQL_USER: airflow
+      MYSQL_PASSWORD: local_mysql
+    ports:
+      - "127.0.0.1:3307:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -e
+        airflow db migrate
+        if ! airflow users list --output json | python -c "import json,sys; sys.exit(0 if any(u['username']=='admin' for u in json.load(sys.stdin)) else 1)"; then
+          airflow users create --username admin --password local_admin --firstname Denys --lastname Kniaziev --role Admin --email admin@example.local
+        fi
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail http://localhost:8974/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 20s
+
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports:
+      - "127.0.0.1:8087:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 20s
+
+volumes:
+  postgres_data:
+  mysql_data:
+  airflow_logs:
